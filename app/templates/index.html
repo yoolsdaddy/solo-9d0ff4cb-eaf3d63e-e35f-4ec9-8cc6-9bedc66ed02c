@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>心跳更新 WAL 试跑台</title>
+  <style>
+    :root { --line: #d7dce2; --muted: #6b7280; --accent: #1d4ed8; }
+    * { box-sizing: border-box; }
+    body { font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+           margin: 0; padding: 24px; color: #111827; background: #f6f8fa; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    h2 { font-size: 16px; margin: 28px 0 10px; }
+    .sub { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 10px;
+            padding: 16px; margin-bottom: 16px; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left;
+             vertical-align: top; }
+    th { background: #f1f5f9; }
+    textarea, input[type=text] { width: 100%; font-family: ui-monospace, monospace;
+            font-size: 13px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+    textarea { min-height: 96px; }
+    button, .btn { cursor: pointer; border: 1px solid var(--line); border-radius: 6px;
+            padding: 7px 14px; font-size: 13px; background: #fff; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; }
+    .OPEN { background: #fef3c7; color: #92400e; }
+    .COMMITTED { background: #dcfce7; color: #166534; }
+    .ROLLED_BACK { background: #fee2e2; color: #991b1b; }
+    .ERROR { background: #e5e7eb; color: #374151; }
+    .wal { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .muted { color: var(--muted); font-size: 12px; }
+    code.sql { display: block; white-space: pre-wrap; font-size: 12px;
+               background: #f8fafc; padding: 6px 8px; border-radius: 6px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 980px) { .grid2 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>心跳更新 WAL 试跑台</h1>
+  <div class="sub">
+    每批次独占一个数据库连接与事务；WAL 字节数取本会话
+    <code>pg_current_wal_insert_lsn()</code> 在每条 UPDATE 前后的差值（<code>pg_wal_lsn_diff</code>），
+    计量区间由进程锁串行化，不含建表、其他批次及事务控制语句。
+    WAL 一经写入即持久存在，回滚后字节数仍保留。
+  </div>
+
+  <div class="card">
+    <form method="post" action="{{ url_for('create_batch') }}">
+      <div class="row">
+        <strong>新建批次</strong>
+        <input type="text" name="note" placeholder="批次备注，例如：12月7日心跳补写-第1批" style="max-width:360px">
+        <button class="primary" type="submit">创建（打开事务）</button>
+        <label class="muted"><input type="checkbox" onclick="document.body.dataset.auto=this.checked">
+          自动刷新（5 秒）</label>
+      </div>
+    </form>
+  </div>
+
+  <h2>数据库中仍打开的批次事务（pg_stat_activity）</h2>
+  <div class="card">
+    {% if open_txns %}
+    <table>
+      <tr><th>PID</th><th>连接标识 application_name</th><th>状态</th><th>事务开始</th><th>已持续</th></tr>
+      {% for t in open_txns %}
+      <tr><td>{{ t.pid }}</td><td>{{ t.application_name }}</td><td>{{ t.state }}</td>
+          <td>{{ t.xact_start }}</td><td>{{ t.xact_age }}</td></tr>
+      {% endfor %}
+    </table>
+    {% else %}
+    <span class="muted">当前没有打开中的批次事务。</span>
+    {% endif %}
+  </div>
+
+  <h2>批次列表（逐批显示事务状态与实测 WAL）</h2>
+  {% for b in batches %}
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <strong>批次 {{ b.id }}</strong>
+        <span class="badge {{ b.state }}">{{ b.state }}</span>
+        <span class="muted">{{ b.note }}</span>
+      </div>
+      <div>WAL 合计：<span class="wal">{{ b.wal_bytes }}</span> 字节
+        <span class="muted">（{{ b.line_count }} 条 UPDATE）</span></div>
+    </div>
+    <div class="muted" style="margin:6px 0">
+      创建：{{ b.created_at }}{% if b.finished_at %} ｜ 结束：{{ b.finished_at }}{% endif %}
+      {% if b.xid %} ｜ 事务 ID：{{ b.xid }}{% endif %}
+      {% if b.error %} ｜ 错误：{{ b.error }}{% endif %}
+    </div>
+
+    {% if b.wal_detail %}
+    <table>
+      <tr><th>设备</th><th>心跳时间</th><th>影响行</th><th>WAL 增量(字节)</th><th>LSN 区间</th><th>实际执行语句</th></tr>
+      {% for d in b.wal_detail %}
+      <tr>
+        <td>{{ d.device_id }}</td><td>{{ d.heartbeat_at }}</td>
+        <td>{{ d.rowcount }}</td><td class="wal">{{ d.wal_delta }}</td>
+        <td class="muted">{{ d.start_lsn }} → {{ d.end_lsn }}</td>
+        <td><code class="sql">{{ d.sql_text }}</code></td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+
+    {% if b.state == 'OPEN' %}
+    <form method="post" action="{{ url_for('submit_updates', batch_id=b.id) }}" style="margin-top:12px">
+      <label class="muted">录入心跳（每行一条：设备ID,心跳时间，如 <code>dev-01,2026-12-07 09:30:00+08</code>）</label>
+      <textarea name="heartbeats" required placeholder="dev-01,2026-12-07 09:30:00+08&#10;dev-02,2026-12-07 09:30:00+08"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="primary" type="submit">执行更新（事务保持打开）</button>
+      </div>
+    </form>
+    <form method="post" style="margin-top:10px" class="row"
+          onsubmit="return confirm('确认提交本批次事务？')">
+      <button formaction="{{ url_for('commit_batch', batch_id=b.id) }}" class="primary" type="submit">提交 COMMIT</button>
+      <button formaction="{{ url_for('rollback_batch', batch_id=b.id) }}" class="danger" type="submit"
+              formnovalidate
+              onclick="this.form.onsubmit=function(){return confirm('确认回滚本批次？WAL 计数仍会保留。')}">回滚 ROLLBACK</button>
+    </form>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="card muted">还没有批次，先在上方创建一个。</div>
+  {% endfor %}
+
+  <h2>device_heartbeat 当前数据（独立只读连接，仅已提交可见）</h2>
+  <div class="card">
+    <table>
+      <tr><th>device_id</th><th>heartbeat_at</th><th>updated_at</th></tr>
+      {% for h in heartbeats %}
+      <tr><td>{{ h.device_id }}</td><td>{{ h.heartbeat_at }}</td><td>{{ h.updated_at }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+
+<script>
+  let timer = null;
+  new MutationObserver(() => {
+    const on = document.body.dataset.auto === 'true';
+    if (on && !timer) timer = setInterval(() => location.reload(), 5000);
+    if (!on && timer) { clearInterval(timer); timer = null; }
+  }).observe(document.body, { attributes: true, attributeFilter: ['data-auto'] });
+</script>
+</body>
+</html>

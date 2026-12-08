@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>操作失败</title>
+  <style>
+    body { font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+           margin: 40px auto; max-width: 760px; color: #111827; }
+    .box { border: 1px solid #fca5a5; background: #fef2f2; border-radius: 10px;
+           padding: 20px; }
+    a { color: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2 style="margin-top:0">操作失败</h2>
+    <p>{{ message }}</p>
+    <p><a href="{{ url_for('index') }}">&larr; 返回试跑台</a></p>
+  </div>
+</body>
+</html>

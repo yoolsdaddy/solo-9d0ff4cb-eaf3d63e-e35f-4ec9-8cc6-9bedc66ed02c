@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.log
+
+# 容器外自测用的用户态 PostgreSQL / Python 依赖（见 tests/README.md），不入库
+localtest/
